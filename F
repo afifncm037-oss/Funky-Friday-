@@ -1,0 +1,917 @@
+local Repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
+local Library = loadstring(game:HttpGet(Repo .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(Repo .. "addons/ThemeManager.lua"))()
+
+-- Services
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local SoundService = game:GetService("SoundService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local GuiService = game:GetService("GuiService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local VirtualUser = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+
+local ScriptUnloaded = false
+local LoaderDone = false
+local HubBuilt = false
+local Connections = {}
+
+-- Sword / UI Sound IDs
+local SWORD_UNSHEATH_ID = "rbxassetid://12222225"
+local SWORD_SLASH_ID = "rbxassetid://12222216"
+local SWORD_LUNGE_ID = "rbxassetid://12222208"
+
+local UISoundsEnabled = true
+local UISoundVolume = 0.45
+local UISoundFolder = nil
+local OpenHubSound = nil
+local CloseHubSound = nil
+local ClickButtonSound = nil
+local HookedButtons = setmetatable({}, { __mode = "k" })
+local CachedHubGui = nil
+local LastHubVisibleState = nil
+
+-- Funky Friday AutoPlayer state
+local DetectedExecutor = "Detecting..."
+local DetectedGameName = tostring(game.Name or "Funky Friday")
+local Side = nil
+local AutoEnabled = false
+local DelayMode = "Static"
+local NoteDelay = 0
+local AutoKeybindEnum = Enum.KeyCode.Insert
+local PauseOnMenu = false
+local KeymapCodes = {}
+local HubWindow = nil
+
+-- ==========================================
+-- EXECUTOR IDENTIFICATION
+-- ==========================================
+local function getRealExecutor()
+	local env = (getgenv and getgenv()) or _G
+	local globalEnv = (getfenv and getfenv(0)) or _G
+
+	local candidates = {
+		env.identifyexecutor,
+		env.getexecutorname,
+		env.get_executor_name,
+		env.GetExecutorName,
+		env.whatexecutor,
+		globalEnv.identifyexecutor,
+		globalEnv.getexecutorname,
+		_G.identifyexecutor,
+		_G.getexecutorname,
+	}
+
+	for _, fn in ipairs(candidates) do
+		if type(fn) == "function" then
+			local ok, name, version = pcall(fn)
+			if ok and type(name) == "string" and name ~= "" then
+				if type(version) == "string" and version ~= "" then
+					return name .. " (" .. version .. ")"
+				end
+				return name
+			end
+		end
+	end
+
+	return "Unknown Executor"
+end
+
+-- ==========================================
+-- LOADER UI & FUNKY FRIDAY GATE
+-- ==========================================
+local function GetGuiParent()
+	local target = CoreGui
+	pcall(function()
+		if typeof(gethui) == "function" then
+			local hui = gethui()
+			if hui then target = hui end
+		end
+	end)
+	return target
+end
+
+local LoaderUI = {
+	Gui = nil,
+	Card = nil,
+	GameLabel = nil,
+	StageLabel = nil,
+	StatusLabel = nil,
+	BarFill = nil,
+	Stroke = nil,
+	Lines = {
+		executor = "Executor: Detecting...",
+		game = "Game: IDENTIFYING GAME...",
+		gate = "Funky Friday check: waiting",
+		audio = "UI sounds: waiting",
+		hub = "Obsidian hub: waiting",
+		loops = "Runtime loops: waiting"
+	}
+}
+
+local function RenderLoaderLines()
+	if not LoaderUI.StageLabel then return end
+	local text = table.concat({
+		LoaderUI.Lines.executor,
+		LoaderUI.Lines.game,
+		LoaderUI.Lines.gate,
+		LoaderUI.Lines.audio,
+		LoaderUI.Lines.hub,
+		LoaderUI.Lines.loops
+	}, "\n")
+	pcall(function()
+		LoaderUI.StageLabel.Text = text
+	end)
+end
+
+local function SetLoaderLine(key, value)
+	if LoaderUI.Lines[key] ~= nil then
+		LoaderUI.Lines[key] = value
+	end
+	RenderLoaderLines()
+end
+
+local function CreateLoaderCard()
+	if LoaderUI.Gui and LoaderUI.Gui.Parent then return LoaderUI end
+
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "FunkyFridayScriptLoaderGui"
+	sg.ResetOnSpawn = false
+	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	sg.DisplayOrder = 999999
+	sg.Parent = GetGuiParent()
+
+	local card = Instance.new("Frame")
+	card.Name = "LoaderCard"
+	card.Size = UDim2.new(0, 420, 0, 266)
+	card.Position = UDim2.new(0.5, -210, 0.5, -133)
+	card.BackgroundColor3 = Color3.fromRGB(13, 15, 21)
+	card.BorderSizePixel = 0
+	card.Parent = sg
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = card
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(239, 68, 68)
+	stroke.Thickness = 1.5
+	stroke.Transparency = 0.2
+	stroke.Parent = card
+
+	local topBar = Instance.new("Frame")
+	topBar.Size = UDim2.new(1, 0, 0, 34)
+	topBar.BackgroundColor3 = Color3.fromRGB(20, 23, 32)
+	topBar.BorderSizePixel = 0
+	topBar.Parent = card
+
+	local topCorner = Instance.new("UICorner")
+	topCorner.CornerRadius = UDim.new(0, 10)
+	topCorner.Parent = topBar
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -24, 1, 0)
+	title.Position = UDim2.new(0, 12, 0, 0)
+	title.BackgroundTransparency = 1
+	title.Font = Enum.Font.Code
+	title.TextSize = 13
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextColor3 = Color3.fromRGB(245, 247, 252)
+	title.Text = "FUNKY FRIDAY SCRIPT // LOADER"
+	title.Parent = topBar
+
+	local gameLabel = Instance.new("TextLabel")
+	gameLabel.Size = UDim2.new(1, -24, 0, 18)
+	gameLabel.Position = UDim2.new(0, 12, 0, 40)
+	gameLabel.BackgroundTransparency = 1
+	gameLabel.Font = Enum.Font.GothamBold
+	gameLabel.TextSize = 12
+	gameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	gameLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	gameLabel.TextColor3 = Color3.fromRGB(180, 190, 210)
+	gameLabel.Text = "Game: IDENTIFYING GAME..."
+	gameLabel.Parent = card
+
+	local stageLabel = Instance.new("TextLabel")
+	stageLabel.Size = UDim2.new(1, -24, 0, 120)
+	stageLabel.Position = UDim2.new(0, 12, 0, 62)
+	stageLabel.BackgroundColor3 = Color3.fromRGB(17, 20, 28)
+	stageLabel.BorderSizePixel = 0
+	stageLabel.Font = Enum.Font.Code
+	stageLabel.TextSize = 11
+	stageLabel.TextXAlignment = Enum.TextXAlignment.Left
+	stageLabel.TextYAlignment = Enum.TextYAlignment.Top
+	stageLabel.TextColor3 = Color3.fromRGB(210, 218, 232)
+	stageLabel.Parent = card
+
+	local stageCorner = Instance.new("UICorner")
+	stageCorner.CornerRadius = UDim.new(0, 7)
+	stageCorner.Parent = stageLabel
+
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Size = UDim2.new(1, -24, 0, 26)
+	statusLabel.Position = UDim2.new(0, 12, 0, 190)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Font = Enum.Font.GothamBold
+	statusLabel.TextSize = 12
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.TextWrapped = true
+	statusLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	statusLabel.Text = "Checking game..."
+	statusLabel.Parent = card
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, -24, 0, 6)
+	track.Position = UDim2.new(0, 12, 1, -16)
+	track.BackgroundColor3 = Color3.fromRGB(28, 32, 44)
+	track.BorderSizePixel = 0
+	track.Parent = card
+
+	local trackCorner = Instance.new("UICorner")
+	trackCorner.CornerRadius = UDim.new(1, 0)
+	trackCorner.Parent = track
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(0.05, 0, 1, 0)
+	fill.BackgroundColor3 = Color3.fromRGB(239, 68, 68)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+
+	local fillCorner = Instance.new("UICorner")
+	fillCorner.CornerRadius = UDim.new(1, 0)
+	fillCorner.Parent = fill
+
+	LoaderUI.Gui = sg
+	LoaderUI.Card = card
+	LoaderUI.GameLabel = gameLabel
+	LoaderUI.StageLabel = stageLabel
+	LoaderUI.StatusLabel = statusLabel
+	LoaderUI.BarFill = fill
+	LoaderUI.Stroke = stroke
+	RenderLoaderLines()
+	return LoaderUI
+end
+
+local function SetLoaderProgress(pct, text, isError)
+	CreateLoaderCard()
+	local clamped = math.clamp(tonumber(pct) or 0, 0, 1)
+	pcall(function()
+		LoaderUI.BarFill.Size = UDim2.new(clamped, 0, 1, 0)
+		if text then LoaderUI.StatusLabel.Text = text end
+		if isError then
+			LoaderUI.StatusLabel.TextColor3 = Color3.fromRGB(255, 82, 82)
+			LoaderUI.BarFill.BackgroundColor3 = Color3.fromRGB(255, 82, 82)
+			LoaderUI.Stroke.Color = Color3.fromRGB(255, 82, 82)
+		else
+			LoaderUI.StatusLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+			LoaderUI.BarFill.BackgroundColor3 = Color3.fromRGB(239, 68, 68)
+			LoaderUI.Stroke.Color = Color3.fromRGB(239, 68, 68)
+		end
+	end)
+	RunService.Heartbeat:Wait()
+end
+
+local function DestroyLoaderCard()
+	pcall(function()
+		if LoaderUI.Gui then
+			LoaderUI.Gui:Destroy()
+			LoaderUI.Gui = nil
+		end
+	end)
+end
+
+local function GetGameInfo()
+	local nameVal = tostring(game.Name or "Unknown Game")
+	local descVal = ""
+	pcall(function()
+		local info = MarketplaceService:GetProductInfoAsync(game.PlaceId)
+		if type(info) == "table" then
+			if type(info.Name) == "string" and #info.Name > 0 then
+				nameVal = info.Name
+			end
+			if type(info.Description) == "string" then
+				descVal = info.Description
+			end
+		end
+	end)
+	return nameVal, descVal
+end
+
+local function IsFunkyFridayGame(gameTitle, gameDesc)
+	local blob = string.lower(tostring(gameTitle or "") .. " " .. tostring(gameDesc or ""))
+	if blob:find("funky friday") then
+		return true
+	end
+	local mapFolder = Workspace:FindFirstChild("Map")
+	local stagesFolder = mapFolder and mapFolder:FindFirstChild("Stages")
+	local playerGui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+	local gameGui = playerGui and playerGui:FindFirstChild("GameGui")
+	local windowGui = playerGui and playerGui:FindFirstChild("Window")
+	if stagesFolder and (gameGui or windowGui) then
+		return true
+	end
+	return false
+end
+
+-- ==========================================
+-- UI SOUND EFFECTS
+-- ==========================================
+local function MakeSound(name, soundId, volume, pitch)
+	local s = Instance.new("Sound")
+	s.Name = name
+	s.SoundId = soundId
+	s.Volume = volume or 0.45
+	s.PlaybackSpeed = pitch or 1.0
+	s.Parent = UISoundFolder
+	return s
+end
+
+local function SyncSoundVolumes()
+	if not OpenHubSound or not CloseHubSound or not ClickButtonSound then return end
+	local vol = math.clamp(tonumber(UISoundVolume) or 0.45, 0, 2)
+	pcall(function()
+		OpenHubSound.Volume = math.clamp(vol * 1.1, 0, 2)
+		CloseHubSound.Volume = math.clamp(vol * 0.95, 0, 2)
+		ClickButtonSound.Volume = math.clamp(vol * 0.8, 0, 2)
+	end)
+end
+
+local function PlayUISound(soundObj)
+	if ScriptUnloaded or not UISoundsEnabled or not soundObj then return end
+	pcall(function()
+		soundObj.TimePosition = 0
+		soundObj:Play()
+	end)
+end
+
+local function InitUISounds()
+	if UISoundFolder and UISoundFolder.Parent then return end
+	UISoundFolder = Instance.new("Folder")
+	UISoundFolder.Name = "FunkyFridayScriptUISounds"
+	UISoundFolder.Parent = SoundService
+
+	OpenHubSound = MakeSound("OpenHubSound", SWORD_UNSHEATH_ID, 0.5, 1.0)
+	CloseHubSound = MakeSound("CloseHubSound", SWORD_SLASH_ID, 0.45, 1.0)
+	ClickButtonSound = MakeSound("ClickButtonSound", SWORD_LUNGE_ID, 0.35, 1.0)
+	SyncSoundVolumes()
+end
+
+local function BindButtonClickSounds(gui)
+	if not gui then return end
+	local function hookObj(obj)
+		if obj:IsA("GuiButton") and not HookedButtons[obj] then
+			HookedButtons[obj] = true
+			obj.MouseButton1Click:Connect(function()
+				PlayUISound(ClickButtonSound)
+			end)
+		end
+	end
+	for _, desc in ipairs(gui:GetDescendants()) do
+		hookObj(desc)
+	end
+	gui.DescendantAdded:Connect(hookObj)
+end
+
+local function GetObsidianRootGui(forceRefresh)
+	if ScriptUnloaded then return nil end
+	if CachedHubGui and CachedHubGui.Parent and not forceRefresh then
+		return CachedHubGui
+	end
+	local roots = {}
+	pcall(function()
+		if gethui then
+			local hui = gethui()
+			if hui then table.insert(roots, hui) end
+		end
+	end)
+	pcall(function() table.insert(roots, CoreGui) end)
+	pcall(function()
+		if LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui") then
+			table.insert(roots, LocalPlayer.PlayerGui)
+		end
+	end)
+
+	for _, root in ipairs(roots) do
+		for _, child in ipairs(root:GetChildren()) do
+			if child:IsA("ScreenGui") and child.Name ~= "FunkyFridayScriptLoaderGui" then
+				for _, desc in ipairs(child:GetDescendants()) do
+					if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and (desc.Text == "FUNKY FRIDAY SCRIPT" or desc.Text == "Home" or desc.Text == "Main") then
+						CachedHubGui = child
+						BindButtonClickSounds(child)
+						return child
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function SetHubVisible(visible)
+	if ScriptUnloaded then return end
+	if not LoaderDone then visible = false end
+	local gui = GetObsidianRootGui(true)
+	if not gui then return end
+	pcall(function()
+		gui.Enabled = visible
+		for _, child in ipairs(gui:GetChildren()) do
+			if child:IsA("GuiObject") and child.AbsoluteSize.X > 140 and child.AbsoluteSize.Y > 90 then
+				child.Visible = visible
+			end
+		end
+	end)
+end
+
+local function PollHubVisibilitySound()
+	if ScriptUnloaded or not LoaderDone or not HubBuilt then return end
+	local gui = GetObsidianRootGui(false)
+	if not gui then return end
+
+	local isVisible = gui.Enabled
+	if isVisible then
+		for _, child in ipairs(gui:GetChildren()) do
+			if child:IsA("GuiObject") and child.AbsoluteSize.X > 140 and child.AbsoluteSize.Y > 90 then
+				isVisible = child.Visible
+				break
+			end
+		end
+	end
+
+	if LastHubVisibleState == nil then
+		LastHubVisibleState = isVisible
+	elseif isVisible ~= LastHubVisibleState then
+		LastHubVisibleState = isVisible
+		PlayUISound(isVisible and OpenHubSound or CloseHubSound)
+	end
+end
+
+-- ==========================================
+-- FUNKY FRIDAY AUTO PLAYER & HELPERS
+-- ==========================================
+local function CheckSide()
+	pcall(function()
+		local character = LocalPlayer.Character
+		local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+		if not rootPart then return end
+
+		local mapFolder = Workspace:FindFirstChild("Map")
+		local stagesFolder = mapFolder and mapFolder:FindFirstChild("Stages")
+		if not stagesFolder then return end
+
+		local minDistLeft = math.huge
+		local minDistRight = math.huge
+
+		for _, stage in ipairs(stagesFolder:GetChildren()) do
+			local pads = stage:FindFirstChild("Teams")
+			if pads then
+				local leftPad = pads:FindFirstChild("Left")
+				local rightPad = pads:FindFirstChild("Right")
+
+				if leftPad and leftPad:IsA("BasePart") then
+					local dLeft = (rootPart.Position - leftPad.Position).Magnitude
+					if dLeft <= 5 and dLeft < minDistLeft then
+						minDistLeft = dLeft
+					end
+				end
+
+				if rightPad and rightPad:IsA("BasePart") then
+					local dRight = (rootPart.Position - rightPad.Position).Magnitude
+					if dRight <= 5 and dRight < minDistRight then
+						minDistRight = dRight
+					end
+				end
+			end
+		end
+
+		if minDistLeft < minDistRight then
+			Side = "Left"
+		elseif minDistRight < minDistLeft then
+			Side = "Right"
+		end
+	end)
+end
+
+local function RefreshKeymap()
+	if not Side then return end
+	pcall(function()
+		local playerGui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+		local windowGui = playerGui and playerGui:FindFirstChild("Window")
+		local fields = windowGui and windowGui:FindFirstChild("Game") and windowGui.Game:FindFirstChild("Fields")
+		local sideField = fields and fields:FindFirstChild(Side)
+		local inner = sideField and sideField:FindFirstChild("Inner")
+		if not inner then return end
+
+		for i = 1, 9 do
+			local lane = inner:FindFirstChild("Lane" .. i)
+			local labelObj = lane and lane:FindFirstChild("Labels") and lane.Labels:FindFirstChild("Label")
+			local rawText = labelObj and labelObj:FindFirstChild("Text") and labelObj.Text.Text
+			if type(rawText) == "string" and #rawText > 0 then
+				local mappedCode = Enum.KeyCode[string.upper(rawText)] or Enum.KeyCode[rawText]
+				if mappedCode then
+					KeymapCodes[i] = mappedCode
+				end
+			end
+		end
+	end)
+end
+
+local function GetCurrentNoteDelay(baseValue)
+	local raw = tonumber(baseValue) or 0
+	if DelayMode == "Random" then
+		return math.floor(math.random() * raw * 1000) / 1000
+	end
+	return -raw
+end
+
+local function SetupColumns(sideName)
+	local columns = {}
+	if not sideName then return columns end
+	pcall(function()
+		local playerGui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+		local inner = playerGui.Window.Game.Fields[sideName].Inner
+		for i = 1, 9 do
+			local lane = inner:FindFirstChild("Lane" .. i)
+			if lane and lane:FindFirstChild("Notes") then
+				columns[i] = lane.Notes
+			end
+		end
+	end)
+	return columns
+end
+
+local function RunAutoPlayerLoop()
+	while AutoEnabled and not ScriptUnloaded do
+		pcall(function()
+			if not Side then
+				CheckSide()
+			end
+			if not Side then
+				RunService.Heartbeat:Wait()
+				return
+			end
+
+			local columns = SetupColumns(Side)
+			local trackedChildren = {}
+			local currentDelay = GetCurrentNoteDelay(NoteDelay)
+			local activationThreshold = 0.4 + 1e-9 + currentDelay
+
+			for columnNum, column in pairs(columns) do
+				trackedChildren[columnNum] = {}
+				if column and KeymapCodes[columnNum] then
+					for _, child in ipairs(column:GetChildren()) do
+						if child:IsA("GuiObject") and child.Position.Y.Scale > activationThreshold then
+							trackedChildren[columnNum][child] = true
+							VirtualInputManager:SendKeyEvent(true, KeymapCodes[columnNum], false, game)
+						end
+					end
+				end
+			end
+
+			while AutoEnabled and not ScriptUnloaded do
+				currentDelay = GetCurrentNoteDelay(NoteDelay)
+				activationThreshold = 0.4 + 1e-9 + currentDelay
+
+				for columnNum, column in pairs(columns) do
+					local keyCode = KeymapCodes[columnNum]
+					if column and keyCode then
+						for _, child in ipairs(column:GetChildren()) do
+							if child:IsA("GuiObject") and not trackedChildren[columnNum][child] and child.Position.Y.Scale > activationThreshold then
+								trackedChildren[columnNum][child] = true
+								VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+
+								if #child:GetChildren() == 2 then
+									task.spawn(function()
+										pcall(function()
+											while child.Parent and child.Position.Y.Scale > activationThreshold and AutoEnabled and not ScriptUnloaded do
+												RunService.Heartbeat:Wait()
+											end
+											VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+											trackedChildren[columnNum][child] = nil
+										end)
+									end)
+								end
+							end
+						end
+
+						for child in pairs(trackedChildren[columnNum]) do
+							if not child:IsDescendantOf(column) or (child:IsA("GuiObject") and child.Position.Y.Scale <= activationThreshold) then
+								if trackedChildren[columnNum][child] then
+									VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+								end
+								trackedChildren[columnNum][child] = nil
+							end
+						end
+					end
+				end
+
+				RunService.Heartbeat:Wait()
+			end
+		end)
+		RunService.Heartbeat:Wait()
+	end
+end
+
+local function SetAutoPlayerState(state)
+	AutoEnabled = (state == true)
+	if AutoEnabled then
+		task.spawn(RunAutoPlayerLoop)
+	end
+end
+
+local function EquipUiTool()
+	pcall(function()
+		local backpack = LocalPlayer:WaitForChild("Backpack", 5)
+		if not backpack then return end
+
+		local existing = backpack:FindFirstChild("Ui")
+		if existing then existing:Destroy() end
+
+		local tool = Instance.new("Tool")
+		tool.Name = "Ui"
+		tool.RequiresHandle = false
+		tool.TextureId = "rbxassetid://135519282079256"
+		tool.Parent = backpack
+
+		tool.Activated:Connect(function()
+			PlayUISound(ClickButtonSound)
+			local gui = GetObsidianRootGui(true)
+			if gui then
+				gui.Enabled = not gui.Enabled
+				for _, child in ipairs(gui:GetChildren()) do
+					if child:IsA("GuiObject") and child.AbsoluteSize.X > 140 and child.AbsoluteSize.Y > 90 then
+						child.Visible = gui.Enabled
+					end
+				end
+			end
+		end)
+	end)
+end
+
+-- ==========================================
+-- OBSIDIAN HUB BUILDER
+-- ==========================================
+local function BuildObsidianHub()
+	if HubBuilt then return end
+
+	HubWindow = Library:CreateWindow({
+		Title = "FUNKY FRIDAY SCRIPT",
+		Footer = "Uni Hub • " .. DetectedGameName .. " • " .. DetectedExecutor,
+		NotifySide = "Right",
+		ShowCustomCursor = true
+	})
+	HubBuilt = true
+	SetHubVisible(false)
+
+	local Tabs = {
+		Home = HubWindow:AddTab("Home", "home"),
+		Main = HubWindow:AddTab("Main", "play"),
+		Menu = HubWindow:AddTab("UI Settings", "settings")
+	}
+
+	local MainGroup = Tabs.Main:AddLeftGroupbox("Auto Player", "play")
+	local AdjustGroup = Tabs.Main:AddRightGroupbox("Adjustments", "sliders")
+	local HomeGroup = Tabs.Home:AddLeftGroupbox("Session & Tools", "home")
+	local SoundGroup = Tabs.Menu:AddLeftGroupbox("Sound Effects", "volume-2")
+
+	local AutoToggle = MainGroup:AddToggle("FunkyAutoPlayerToggle", {
+		Text = "Auto Player",
+		Default = false,
+		Callback = function(Value)
+			SetAutoPlayerState(Value)
+		end
+	})
+
+	MainGroup:AddLabel("Automatically Hit Notes (toggle while in song)", true)
+	MainGroup:AddLabel("Tip: Use DownScroll for best timing.", true)
+
+	MainGroup:AddKeybind("FunkyAutoKeybind", {
+		Text = "Auto Player Keybind",
+		Default = "Insert",
+		Mode = "Toggle",
+		Callback = function()
+			if AutoToggle and AutoToggle.SetValue then
+				AutoToggle:SetValue(not AutoEnabled)
+			else
+				SetAutoPlayerState(not AutoEnabled)
+			end
+		end,
+		ChangedCallback = function(newKey)
+			if typeof(newKey) == "EnumItem" then
+				AutoKeybindEnum = newKey
+			end
+		end
+	})
+
+	AdjustGroup:AddDropdown("FunkyDelayMode", {
+		Values = { "Static", "Random" },
+		Default = 1,
+		Multi = false,
+		Text = "Delay Mode",
+		Callback = function(Value)
+			DelayMode = tostring(Value or "Static")
+		end
+	})
+
+	AdjustGroup:AddSlider("FunkyNoteDelay", {
+		Text = "Note ms Delay",
+		Default = 0,
+		Min = -0.4,
+		Max = 0.4,
+		Rounding = 2,
+		Callback = function(Value)
+			NoteDelay = tonumber(Value) or 0
+		end
+	})
+
+	local ExecutorLabel = HomeGroup:AddLabel("Executor: " .. DetectedExecutor, false)
+	local TimerLabel = HomeGroup:AddLabel("Time: 00:00:00", false)
+	local startTime = os.time()
+
+	task.spawn(function()
+		while not ScriptUnloaded do
+			local elapsed = os.difftime(os.time(), startTime)
+			local h = math.floor(elapsed / 3600)
+			local m = math.floor((elapsed % 3600) / 60)
+			local s = elapsed % 60
+			local formatted = string.format("Time: %02d:%02d:%02d", h, m, s)
+			pcall(function()
+				if ExecutorLabel.SetText then
+					ExecutorLabel:SetText("Executor: " .. DetectedExecutor)
+				elseif ExecutorLabel.Text ~= nil then
+					ExecutorLabel.Text = "Executor: " .. DetectedExecutor
+				end
+				if TimerLabel.SetText then
+					TimerLabel:SetText(formatted)
+				elseif TimerLabel.Text ~= nil then
+					TimerLabel.Text = formatted
+				end
+			end)
+			task.wait(1)
+		end
+	end)
+
+	HomeGroup:AddButton({
+		Text = "Discord Server",
+		Func = function()
+			if typeof(setclipboard) == "function" then
+				pcall(setclipboard, "https://discord.gg/44PHnFKxq5")
+			end
+			pcall(function()
+				Library:Notify({
+					Title = "FUNKY FRIDAY SCRIPT",
+					Content = "Copied Discord invite link.",
+					Duration = 2.5
+				})
+			end)
+		end
+	})
+
+	HomeGroup:AddButton({
+		Text = "Run Infinite Yield",
+		Func = function()
+			loadstring(game:HttpGet("https://raw.githubusercontent.com/EdgeIY/infiniteyield/master/source"))()
+		end
+	})
+
+	SoundGroup:AddToggle("FunkyUISoundsToggle", {
+		Text = "Enable UI Sounds",
+		Default = true,
+		Callback = function(v)
+			UISoundsEnabled = v
+		end
+	})
+
+	SoundGroup:AddSlider("FunkyUISoundVol", {
+		Text = "UI Sound Volume",
+		Default = 0.45,
+		Min = 0,
+		Max = 2,
+		Rounding = 2,
+		Callback = function(v)
+			UISoundVolume = v
+			SyncSoundVolumes()
+		end
+	})
+
+	SoundGroup:AddButton({
+		Text = "Test UI Sound",
+		Func = function()
+			SyncSoundVolumes()
+			PlayUISound(ClickButtonSound)
+		end
+	})
+
+	pcall(function()
+		ThemeManager:SetLibrary(Library)
+		ThemeManager:ApplyToTab(Tabs.Menu)
+	end)
+
+	EquipUiTool()
+
+	table.insert(Connections, GuiService.MenuOpened:Connect(function()
+		if AutoEnabled then
+			PauseOnMenu = true
+			if AutoToggle and AutoToggle.SetValue then
+				AutoToggle:SetValue(false)
+			else
+				SetAutoPlayerState(false)
+			end
+		end
+	end))
+
+	table.insert(Connections, GuiService.MenuClosed:Connect(function()
+		if not AutoEnabled and PauseOnMenu then
+			PauseOnMenu = false
+			if AutoToggle and AutoToggle.SetValue then
+				AutoToggle:SetValue(true)
+			else
+				SetAutoPlayerState(true)
+			end
+		end
+	end))
+
+	table.insert(Connections, LocalPlayer.Idled:Connect(function()
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.zero)
+		end)
+	end))
+
+	table.insert(Connections, RunService.Heartbeat:Connect(function()
+		if LoaderDone and not ScriptUnloaded then
+			PollHubVisibilitySound()
+		end
+	end))
+
+	task.spawn(function()
+		while not ScriptUnloaded do
+			pcall(function()
+				local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+				local songSelector = playerGui
+					and playerGui:FindFirstChild("GameGui")
+					and playerGui.GameGui:FindFirstChild("Windows")
+					and playerGui.GameGui.Windows:FindFirstChild("SongSelector")
+				if songSelector and songSelector.Visible then
+					CheckSide()
+				end
+				RefreshKeymap()
+			end)
+			task.wait(0.1)
+		end
+	end)
+end
+
+-- ==========================================
+-- LOADER EXECUTION SEQUENCE
+-- ==========================================
+CreateLoaderCard()
+SetLoaderLine("executor", "Executor: Detecting...")
+SetLoaderProgress(0.08, "Detecting executor...", false)
+DetectedExecutor = getRealExecutor()
+SetLoaderLine("executor", "Executor: " .. DetectedExecutor)
+
+SetLoaderProgress(0.18, "Identifying game...", false)
+local gameTitle, gameDesc = GetGameInfo()
+DetectedGameName = gameTitle
+pcall(function()
+	LoaderUI.GameLabel.Text = "Game: " .. gameTitle .. " (" .. tostring(game.PlaceId) .. ")"
+end)
+SetLoaderLine("game", "Game: " .. gameTitle .. " (" .. tostring(game.PlaceId) .. ")")
+
+SetLoaderProgress(0.36, "Checking Funky Friday support...", false)
+if not IsFunkyFridayGame(gameTitle, gameDesc) then
+	ScriptUnloaded = true
+	SetLoaderLine("gate", "Funky Friday check: BLOCKED (Funky Friday only)")
+	SetLoaderProgress(1, "SCRIPT ONLY SUPPORTS FUNKY FRIDAY", true)
+	task.delay(2.5, DestroyLoaderCard)
+	return
+end
+SetLoaderLine("gate", "Funky Friday check: PASSED")
+
+SetLoaderProgress(0.56, "Initializing UI sound effects...", false)
+InitUISounds()
+SetLoaderLine("audio", "UI sounds: ready")
+
+SetLoaderProgress(0.78, "Building Obsidian UI...", false)
+BuildObsidianHub()
+SetLoaderLine("hub", "Obsidian hub: ready")
+
+SetLoaderProgress(0.92, "Starting runtime loops...", false)
+SetLoaderLine("loops", "Runtime loops: active")
+
+SetLoaderProgress(1.0, "Loaded FUNKY FRIDAY SCRIPT successfully.", false)
+LoaderDone = true
+SetHubVisible(true)
+LastHubVisibleState = true
+PlayUISound(OpenHubSound)
+
+task.delay(0.35, function()
+	if not ScriptUnloaded then
+		DestroyLoaderCard()
+	end
+end)
